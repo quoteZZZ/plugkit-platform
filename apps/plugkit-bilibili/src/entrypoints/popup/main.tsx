@@ -13,8 +13,7 @@ import { fmtBytes } from '../../shared/format';
 import { sendMessage } from '@plugkit/core';
 import { RESET_STATS, STATS_KEY } from '../../shared/stats';
 
-const SETTINGS_KEY = 'plugkit:bili:settings';
-
+import { SETTINGS_KEY, updateSettings } from '../../shared/settings';
 
 /** 紧凑统计块：只放实测值，不做估算 */
 function MiniStat({ label, value, sub }: { label: string; value: string; sub?: string }) {
@@ -55,6 +54,7 @@ function App() {
     bgErrors: string[];
   } | null>(null);
   const [error, setError] = React.useState('');
+  const [settingsError, setSettingsError] = React.useState('');
 
   const reload = React.useCallback(async () => {
     // 纯 storage 直读（不依赖后台消息通道）；读取即滚动，确保跨天后显示当天值
@@ -92,12 +92,10 @@ function App() {
     return () => chrome.storage.onChanged.removeListener(onChanged);
   }, [reload]);
 
-  /** 直写设置（storage.onChanged 驱动后台规则应用） */
-  const writeSettings = async (patch: Partial<BiliSettings>) => {
-    const raw = await chrome.storage.local.get(SETTINGS_KEY);
-    const cur = { ...DEFAULT_SETTINGS, ...((raw[SETTINGS_KEY] ?? {}) as Partial<BiliSettings>) };
-    await chrome.storage.local.set({ [SETTINGS_KEY]: { ...cur, ...patch } });
-  };
+  const writeSettings = (patch: Partial<BiliSettings>) => updateSettings(patch).then(
+    () => setSettingsError(''),
+    () => setSettingsError('设置保存失败，请重试。'),
+  );
 
   if (error) {
     return (
@@ -117,8 +115,7 @@ function App() {
                   setError('清零失败，请重试。');
                   return;
                 }
-                await chrome.storage.local.remove(SETTINGS_KEY);
-                await reload();
+                await updateSettings(null).then(() => reload(), () => setError('设置重置失败，请重试。'));
               }}
             >
               重置数据
@@ -150,6 +147,7 @@ function App() {
         <Badge tone={running ? 'success' : 'muted'}>{running ? '运行中' : '已停用'}</Badge>
       </div>
 
+      {settingsError && <p role="alert" className="pk-stat-sub">{settingsError}</p>}
       {bgErrors.length > 0 && (
         <div
           title={bgErrors.join('；')}

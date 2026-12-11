@@ -4,7 +4,8 @@
 // 而非旧版只对少数容器打补丁。
 import { matchHotkey } from '@plugkit/core';
 import { BiliSettings } from '../shared/types';
-import { ignoreHotkey, settingsStore } from './util';
+import { ignoreHotkey } from './util';
+import { updateSettings } from '../shared/settings';
 
 const DARK_CSS = `
 /* B站官方暗色变量覆盖：所有引用这些变量的元素自动变暗 */
@@ -89,7 +90,7 @@ export function startNightMode(settings: BiliSettings): () => void {
   const onKey = (event: KeyboardEvent) => {
     if (ignoreHotkey(event) || !matchHotkey(event, settings.nightModeHotkey)) return;
     event.preventDefault();
-    void settingsStore.set({ nightMode: !settings.nightMode }).catch(console.warn);
+    void updateSettings({ nightMode: !settings.nightMode }).catch(console.warn);
   };
   document.addEventListener('keydown', onKey);
   return () => {

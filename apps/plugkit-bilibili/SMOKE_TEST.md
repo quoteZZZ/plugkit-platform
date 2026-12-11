@@ -9,6 +9,8 @@
 5. 在独立浏览器配置打开 B 站直播间，切换「阻止直播 WebRTC 上传」，检查播放、网络请求和上传统计。验证已登录签到和真实媒体下载需使用普通账号和允许下载的样例视频。
 6. Firefox 用 WXT 生成的 Firefox 构建目录加载临时附加组件。在对应运行环境分别复验规则、设置、日志和直播功能。
 
+更新验证：同时从 B 站弹窗和设置页修改两个不同的设置，两个值都应保留。清空日志后等待下一次日志落库，清空时仍排队的旧日志不应重新出现。
+
 常规统计走后台串行写入。后台写入失败时，PCDN 批次可借助 `storage.session` 跨 Worker 休眠恢复。如果浏览器完全退出或两个存储区域同时不可写，尚未落库的批次仍可能丢失。
 
 实现时参考了 WXT 的内容脚本失效事件与站内导航、Bilibili-Evolved 的可订阅设置和组件生命周期、BewlyCat 的播放器快捷键设置，以及 Sidekick 的独立功能开关。[WXT](https://wxt.dev/guide/essentials/content-scripts.html) · [Bilibili-Evolved](https://github.com/the1812/Bilibili-Evolved/blob/master/CONTRIBUTING.md) · [BewlyCat](https://github.com/keleus/BewlyCat) · [Sidekick](https://github.com/cyberhirsch/Sidekick)

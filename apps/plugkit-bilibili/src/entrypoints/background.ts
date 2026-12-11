@@ -7,14 +7,14 @@ import { defineBackground } from 'wxt/utils/define-background';
 import {
   clearLogs,
   createLogger,
-  createStorage,
   getLogs,
   onExternalMessage,
   onMessage,
   PLUGKIT_CLEAR_LOGS_CHANNEL,
   PLUGKIT_STATUS_CHANNEL,
 } from '@plugkit/core';
-import { BiliSettings, DEFAULT_SETTINGS, DEFAULT_STATS, todayStr } from '../shared/types';
+import { BiliSettings, DEFAULT_STATS, todayStr } from '../shared/types';
+import { SETTINGS_KEY, UPDATE_SETTINGS, settingsStore } from '../shared/settings';
 import { matchesPcdn, normalizeDomains, REQUEST_TYPES, WEB_REQUEST_FILTER } from '../shared/rules';
 import { mergeStats, RECORD_STATS, RESET_STATS, STATS_KEY, type StatsBatch, type StatsDelta, type StoredStats } from '../shared/stats';
 
@@ -30,13 +30,13 @@ const MEDIA_DOMAINS = ['bilivideo.com', 'bilivideo.cn'];
 
 export default defineBackground(() => {
   const logger = createLogger('bili-bg');
-  const settingsStore = createStorage<BiliSettings>('bili:settings', DEFAULT_SETTINGS);
   const withDomains = (settings: BiliSettings) => ({
     ...settings,
     pcdnAllowlist: normalizeDomains(settings.pcdnAllowlist ?? []),
   });
   let requestSettings = settingsStore.get().then(withDomains);
   let statsQueue: Promise<unknown> = Promise.resolve();
+  let settingsQueue: Promise<unknown> = Promise.resolve();
   let rulesQueue: Promise<unknown> = Promise.resolve();
   let requests: StatsDelta[] = [];
   let flushing = false;
@@ -245,6 +245,21 @@ export default defineBackground(() => {
         }
       }).catch((err) => recordError('读取拦截设置', err));
     }, { ...WEB_REQUEST_FILTER, types: WEB_REQUEST_FILTER.types as chrome.webRequest.ResourceType[] });
+  });
+
+  onMessage<Partial<BiliSettings> | null, { ok: boolean }>(UPDATE_SETTINGS, async (patch) => {
+    if (patch !== null && (!patch || typeof patch !== 'object' || Array.isArray(patch))) return { ok: false };
+    const job = settingsQueue.then(async () => {
+      if (patch === null) await chrome.storage.local.remove(SETTINGS_KEY);
+      else await settingsStore.set(patch);
+    });
+    settingsQueue = job.catch((error) => recordError('保存设置', error));
+    try {
+      await job;
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   });
 
   onMessage<StatsBatch, { ok: boolean }>(RECORD_STATS, async ({ id, deltas }) => {

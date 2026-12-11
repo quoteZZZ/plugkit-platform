@@ -13,12 +13,12 @@ import { formatHotkey, parseHotkey, sendMessage } from '@plugkit/core';
 import { normalizeDomains } from '../../shared/rules';
 import { RESET_STATS, STATS_KEY } from '../../shared/stats';
 
-const SETTINGS_KEY = 'plugkit:bili:settings';
-
+import { SETTINGS_KEY, updateSettings } from '../../shared/settings';
 
 function App() {
   const [data, setData] = React.useState<{ stats: BiliStats; settings: BiliSettings } | null>(null);
   const [error, setError] = React.useState('');
+  const [settingsError, setSettingsError] = React.useState('');
   const [speedInput, setSpeedInput] = React.useState('1');
   const [hotkeyInput, setHotkeyInput] = React.useState('Alt+D');
   const [nightHotkeyInput, setNightHotkeyInput] = React.useState('Alt+N');
@@ -67,12 +67,10 @@ function App() {
     return () => chrome.storage.onChanged.removeListener(onChanged);
   }, [reload]);
 
-  /** 直写设置（storage.onChanged 驱动后台规则应用） */
-  const onToggle = async (patch: Partial<BiliSettings>) => {
-    const raw = await chrome.storage.local.get(SETTINGS_KEY);
-    const cur = { ...DEFAULT_SETTINGS, ...((raw[SETTINGS_KEY] ?? {}) as Partial<BiliSettings>) };
-    await chrome.storage.local.set({ [SETTINGS_KEY]: { ...cur, ...patch } });
-  };
+  const onToggle = (patch: Partial<BiliSettings>) => updateSettings(patch).then(
+    () => setSettingsError(''),
+    () => setSettingsError('设置保存失败，请重试。'),
+  );
 
   const onReset = async () => {
     if (!confirmReset) {
@@ -107,7 +105,7 @@ function App() {
       return;
     }
     try {
-      await onToggle({ [key]: value });
+      await updateSettings({ [key]: value });
       if (key === 'danmakuHotkey') setHotkeyInput(value);
       else setNightHotkeyInput(value);
       setHotkeyError('');
@@ -124,7 +122,7 @@ function App() {
     }
     const domains = normalizeDomains(entries);
     try {
-      await onToggle({ pcdnAllowlist: domains });
+      await updateSettings({ pcdnAllowlist: domains });
       setAllowlistError('');
       setAllowlistInput(domains.join(', '));
     } catch {
@@ -151,8 +149,7 @@ function App() {
                     setError('清零失败，请重试。');
                     return;
                   }
-                  await chrome.storage.local.remove(SETTINGS_KEY);
-                  await reload(true);
+                  await updateSettings(null).then(() => reload(true), () => setError('设置重置失败，请重试。'));
                 }}
               >
                 重置
@@ -170,6 +167,7 @@ function App() {
 
   return (
     <OptionsPage title="B站管理 · 设置">
+      {settingsError && <p role="alert" className="pk-stat-sub">{settingsError}</p>}
       <Card title="🛡 拦截">
         <Toggle
           label="PCDN / 上传拦截"

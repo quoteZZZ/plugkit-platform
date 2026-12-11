@@ -23,12 +23,25 @@ const LEVELS: Record<LogLevel, number> = {
 };
 
 const LOG_KEY = 'plugkit:logs';
+const LOG_CLEARED_AT = 'plugkit:logs-cleared-at';
 const MAX_LOGS = 200;
 const FLUSH_BATCH = 20;
 const FLUSH_DELAY_MS = 1000;
 
 let pending: LogEntry[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
+let logWrites: Promise<unknown> = Promise.resolve();
+
+function withLogLock<T>(operation: () => Promise<T>): Promise<T> {
+  const run = logWrites.then(async (): Promise<T> => {
+    const extensionContext = /^(chrome|moz)-extension:$/.test(globalThis.location?.protocol ?? '');
+    return extensionContext && globalThis.navigator?.locks
+      ? await globalThis.navigator.locks.request(LOG_KEY, operation)
+      : operation();
+  });
+  logWrites = run.catch(() => {});
+  return run;
+}
 
 /** 参数 → 可读字符串（对象/Error 尽量展开，避免 [object Object]） */
 function stringify(args: unknown[]): string {
@@ -51,10 +64,13 @@ async function persist(): Promise<void> {
   const batch = pending;
   pending = [];
   try {
-    const raw = await browser.storage.local.get(LOG_KEY);
-    const existing = (raw[LOG_KEY] as LogEntry[]) ?? [];
-    const next = [...existing, ...batch].slice(-MAX_LOGS);
-    await browser.storage.local.set({ [LOG_KEY]: next });
+    await withLogLock(async () => {
+      const raw = await browser.storage.local.get([LOG_KEY, LOG_CLEARED_AT]);
+      const existing = (raw[LOG_KEY] as LogEntry[]) ?? [];
+      const cutoff = (raw[LOG_CLEARED_AT] as number) ?? 0;
+      const recent = batch.filter((entry) => entry.ts > cutoff);
+      if (recent.length) await browser.storage.local.set({ [LOG_KEY]: [...existing, ...recent].slice(-MAX_LOGS) });
+    });
   } catch {
     /* storage 写入失败不阻断日志主流程 */
   }
@@ -94,7 +110,7 @@ export function createLogger(namespace: string, minLevel: LogLevel = 'info') {
 /** 读取日志缓冲（可按命名空间过滤）；未持久化的 pending 先落库保证最新 */
 export async function getLogs(ns?: string): Promise<LogEntry[]> {
   await persist();
-  const raw = await browser.storage.local.get(LOG_KEY);
+  const raw = await withLogLock(() => browser.storage.local.get(LOG_KEY));
   const all = (raw[LOG_KEY] as LogEntry[]) ?? [];
   return ns ? all.filter((e) => e.ns === ns) : all;
 }
@@ -102,5 +118,6 @@ export async function getLogs(ns?: string): Promise<LogEntry[]> {
 /** 清空日志缓冲 */
 export async function clearLogs(): Promise<void> {
   pending = [];
-  await browser.storage.local.set({ [LOG_KEY]: [] });
+  const clearedAt = Date.now();
+  await withLogLock(() => browser.storage.local.set({ [LOG_KEY]: [], [LOG_CLEARED_AT]: clearedAt }));
 }

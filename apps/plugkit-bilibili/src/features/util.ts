@@ -1,8 +1,5 @@
 // features 公共工具：选择器等待、DOM 查询、设置读取
-import { createStorage } from '@plugkit/core';
-import { BiliSettings, DEFAULT_SETTINGS } from '../shared/types';
-
-export const settingsStore = createStorage<BiliSettings>('bili:settings', DEFAULT_SETTINGS);
+export { settingsStore } from '../shared/settings';
 
 /** 等待某个选择器出现（轮询，超时返回 null） */
 export async function waitFor<T extends Element = Element>(
