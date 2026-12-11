@@ -82,8 +82,7 @@ export type BiliSettings = {
 };
 
 /** 今日日期 yyyy-mm-dd */
-export function todayStr(): string {
-  const d = new Date();
+export function todayStr(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
     d.getDate(),
   ).padStart(2, '0')}`;

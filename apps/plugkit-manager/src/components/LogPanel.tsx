@@ -31,6 +31,7 @@ export function LogPanel(props: {
 }) {
   const { logs, loading, minLevel, onMinLevel, onRefresh, onClear } = props;
   const [keyword, setKeyword] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const threshold = LEVEL_ORDER.indexOf(minLevel);
   const kw = keyword.trim().toLowerCase();
@@ -54,6 +55,7 @@ export function LogPanel(props: {
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
         <select
           className="plugkit-input"
+          aria-label="最低日志级别"
           value={minLevel}
           onChange={(e) => onMinLevel(e.target.value as LogLevel)}
         >
@@ -65,6 +67,7 @@ export function LogPanel(props: {
         </select>
         <input
           className="plugkit-search"
+          aria-label="搜索日志"
           placeholder="搜索关键词（消息/命名空间）…"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
@@ -73,16 +76,22 @@ export function LogPanel(props: {
         <Button onClick={onRefresh} disabled={loading}>
           {loading ? '读取中…' : '刷新'}
         </Button>
-        <Button variant="danger" onClick={onClear}>
-          清空
-        </Button>
+        {confirmClear ? (
+          <>
+            <Button variant="danger" disabled={loading} onClick={() => {
+              setConfirmClear(false);
+              onClear();
+            }}>确认清空</Button>
+            <Button onClick={() => setConfirmClear(false)}>取消</Button>
+          </>
+        ) : <Button variant="danger" disabled={loading || !logs.length} onClick={() => setConfirmClear(true)}>清空</Button>}
       </div>
 
       <div className="plugkit-log-list" ref={listRef}>
         {visible.length === 0 ? (
           <div className="plugkit-log-row">
             <span className="plugkit-log-msg" style={{ color: '#8c959f' }}>
-              {kw ? '无匹配日志' : loading ? '读取中…' : '暂无日志'}
+              {loading ? '读取中…' : logs.length ? '无匹配日志' : '暂无日志'}
             </span>
           </div>
         ) : (

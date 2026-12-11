@@ -7,10 +7,8 @@ import { listenMeta } from '../shared/meta';
 export default defineContentScript({
   matches: ['*://*.bilibili.com/*'],
   runAt: 'document_idle',
-  main() {
-    // 先建立视频元信息桥接收听，再加载功能——
-    // 下载 / UP 属地 / 精确统计都依赖它，晚一步就会首屏拿不到数据
-    listenMeta();
-    void loadFeatures();
+  main(ctx) {
+    ctx.onInvalidated(listenMeta());
+    loadFeatures(ctx);
   },
 });

@@ -6,9 +6,7 @@
 //  - MutationObserver 回调做了 300ms 合并，否则播放页每次 DOM 变动都会全量 TreeWalker 扫一遍；
 //  - 已是目标值的节点直接跳过，避免同一节点被反复替换；
 //  - 开关关闭后能重新打开（旧版只 disconnect，再打开设置也无监听）。
-import { BiliSettings } from '../shared/types';
 import { getCachedMeta } from '../shared/meta';
-import { settingsStore } from './util';
 
 const FMT = /[\d,.]+\s*(万|亿)?/;
 
@@ -37,86 +35,66 @@ function fmtExact(n: number): string {
 }
 
 /** 替换单个文本节点：父元素含统计关键词、文本含数字段时替换 */
-function preciseTextNode(node: Text, stat: Record<string, number>): boolean {
+function preciseTextNode(node: Text, stat: Record<string, number>): string | undefined {
   const text = node.nodeValue ?? '';
-  if (!FMT.test(text)) return false;
+  if (!FMT.test(text)) return;
   const parent = node.parentElement;
-  if (!parent) return false;
+  if (!parent) return;
   // 仅处理短文本（统计标签/数字），避免误伤长段落
   const ptext = parent.textContent ?? '';
-  if (ptext.length === 0 || ptext.length > 40) return false;
+  if (ptext.length === 0 || ptext.length > 40) return;
   const rule = RULES.find((r) => ptext.includes(r.key));
-  if (!rule) return false;
+  if (!rule) return;
   const exact = rule.get(stat);
-  if (typeof exact !== 'number' || !Number.isFinite(exact) || exact < 0) return false;
+  if (typeof exact !== 'number' || !Number.isFinite(exact) || exact < 0) return;
   // 已是精确值：不重复改写（点过赞后数字变了会自然不相等，从而重新替换）
-  if (text.trim() === fmtExact(exact)) return false;
+  if (text.trim() === fmtExact(exact)) return;
   const next = text.replace(FMT, fmtExact(exact));
-  if (next === text) return false;
-  node.nodeValue = next;
-  return true;
+  if (next === text) return;
+  return next;
 }
 
-/** 桥接数据到达前有短暂空窗：限次重试，避免首屏漏刷 */
-let emptyRetries = 0;
+export function startPreciseStats(): () => void {
+  const changes = new Map<Text, { original: string; written: string }>();
+  let timer: number | undefined;
+  let retries = 0;
 
-function applyPrecise(): void {
-  const stat = readStat();
-  // 非播放页或无数据时不处理
-  if (!stat.view && !stat.like && !stat.danmaku) {
-    if (emptyRetries < 8) {
-      emptyRetries += 1;
-      schedule();
+  function apply() {
+    timer = undefined;
+    const stat = readStat();
+    if (Object.keys(stat).length === 0) {
+      if (retries++ < 8) schedule();
+      return;
     }
-    return;
-  }
-  emptyRetries = 0;
-  const areas = document.querySelectorAll(AREA_SELECTOR);
-  if (areas.length === 0) return;
-  for (const area of areas) {
-    const walker = document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
-    let node: Node | null;
-    while ((node = walker.nextNode())) {
-      if (node.nodeType === Node.TEXT_NODE) {
-        preciseTextNode(node as Text, stat);
+    for (const node of changes.keys()) {
+      if (!node.isConnected) changes.delete(node);
+    }
+    for (const area of document.querySelectorAll(AREA_SELECTOR)) {
+      const walker = document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
+      let node: Text | null;
+      while ((node = walker.nextNode() as Text | null)) {
+        const before = node.data;
+        const after = preciseTextNode(node, stat);
+        if (after === undefined) continue;
+        const previous = changes.get(node);
+        changes.set(node, { original: previous?.written === before ? previous.original : before, written: after });
+        node.data = after;
       }
     }
   }
-}
 
-let observer: MutationObserver | null = null;
-let timer: number | undefined;
-
-function schedule(): void {
-  if (timer !== undefined) return;
-  timer = window.setTimeout(() => {
-    timer = undefined;
-    applyPrecise();
-  }, THROTTLE_MS);
-}
-
-function start(): void {
-  if (observer) return;
-  applyPrecise();
-  observer = new MutationObserver(schedule);
-  // SPA 切换 / 数字刷新（点赞后）时重新应用
-  observer.observe(document.body, { childList: true, subtree: true });
-}
-
-function stop(): void {
-  observer?.disconnect();
-  observer = null;
-  if (timer !== undefined) {
-    window.clearTimeout(timer);
-    timer = undefined;
+  function schedule() {
+    timer ??= window.setTimeout(apply, THROTTLE_MS);
   }
-}
 
-/** 常驻注册：内部按设置启停，使 options 里关闭/打开都能即时生效 */
-export function startPreciseStats(s: BiliSettings): void {
-  if (s.preciseStats) start();
-  settingsStore.watch((cur: BiliSettings) => {
-    if (cur.preciseStats) start();
-    else stop();
-  });
+  const observer = new MutationObserver(schedule);
+  observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+  apply();
+  return () => {
+    observer.disconnect();
+    window.clearTimeout(timer);
+    for (const [node, { original, written }] of changes) {
+      if (node.isConnected && node.data === written) node.data = original;
+    }
+  };
 }

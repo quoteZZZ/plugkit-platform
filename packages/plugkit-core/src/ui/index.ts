@@ -11,3 +11,4 @@ export { Card } from './components/Card';
 export { HotkeyInput } from './components/HotkeyInput';
 export { ChipToggle } from './components/ChipToggle';
 export { useChromeStorage, useHotkey } from './hooks';
+export { ManagerAccess } from './components/ManagerAccess';

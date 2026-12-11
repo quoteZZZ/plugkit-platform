@@ -8,12 +8,13 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_STATS,
   rollStats,
-  todayStr,
 } from '../../shared/types';
 import { fmtBytes } from '../../shared/format';
+import { sendMessage } from '@plugkit/core';
+import { RESET_STATS, STATS_KEY } from '../../shared/stats';
 
 const SETTINGS_KEY = 'plugkit:bili:settings';
-const STATS_KEY = 'plugkit:bili:stats';
+
 
 /** 紧凑统计块：只放实测值，不做估算 */
 function MiniStat({ label, value, sub }: { label: string; value: string; sub?: string }) {
@@ -111,10 +112,12 @@ function App() {
             <Button
               variant="danger"
               onClick={async () => {
-                await chrome.storage.local.remove([SETTINGS_KEY, STATS_KEY]);
-                await chrome.storage.local.set({
-                  [STATS_KEY]: { ...DEFAULT_STATS, today: todayStr(), lastResetAt: Date.now() },
-                });
+                const result = await sendMessage<void, { ok: boolean }>(RESET_STATS, undefined).catch(() => null);
+                if (!result?.ok) {
+                  setError('清零失败，请重试。');
+                  return;
+                }
+                await chrome.storage.local.remove(SETTINGS_KEY);
                 await reload();
               }}
             >

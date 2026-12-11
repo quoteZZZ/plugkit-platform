@@ -24,6 +24,7 @@ if (!name || !/^[a-z][a-z0-9-]*$/.test(name)) {
 }
 const displayName = opt('--display-name') ?? name;
 const category = opt('--category') ?? '工具';
+const literal = (value) => JSON.stringify(value);
 
 const target = join(root, 'apps', `plugkit-${name}`);
 if (existsSync(target)) {
@@ -52,20 +53,20 @@ await writeFile(pkgPath, JSON.stringify(pkg, null, 2));
 // —— 改写 wxt.config.ts：显示名 / 描述 / plugkit 身份 ——
 const cfgPath = join(target, 'wxt.config.ts');
 let cfg = await readFile(cfgPath, 'utf8');
-cfg = cfg.replace(/name:\s*'[^']*'/, `name: 'PlugKit ${displayName}'`);
+cfg = cfg.replace(/name:\s*'[^']*'/, () => `name: ${literal(`PlugKit ${displayName}`)}`);
 cfg = cfg.replace(
   /description:\s*'[^']*'/,
-  `description: 'PlugKit 系列插件：${displayName}（由 create-plugkit 生成）'`,
+  () => `description: ${literal(`PlugKit 系列插件：${displayName}（由 create-plugkit 生成）`)}`,
 );
-cfg = cfg.replace(/pluginId:\s*'[^']*'/, `pluginId: '${name}'`);
-cfg = cfg.replace(/displayName:\s*'[^']*'/, `displayName: '${displayName}'`);
-cfg = cfg.replace(/category:\s*'[^']*'/, `category: '${category}'`);
+cfg = cfg.replace(/pluginId:\s*'[^']*'/, () => `pluginId: ${literal(name)}`);
+cfg = cfg.replace(/displayName:\s*'[^']*'/, () => `displayName: ${literal(displayName)}`);
+cfg = cfg.replace(/category:\s*'[^']*'/, () => `category: ${literal(category)}`);
 await writeFile(cfgPath, cfg);
 
 // —— 改写 background 跨插件桥的 pluginId（保证 manager 日志归属正确）——
 const bgPath = join(target, 'src', 'entrypoints', 'background.ts');
 const bg = await readFile(bgPath, 'utf8');
-await writeFile(bgPath, bg.replace(/pluginId:\s*'[^']*'/, `pluginId: '${name}'`));
+await writeFile(bgPath, bg.replace(/pluginId:\s*'[^']*'/, () => `pluginId: ${literal(name)}`));
 
 console.log(`✅ 已创建 apps/plugkit-${name}`);
 console.log(`   displayName: ${displayName} · category: ${category} · pluginId: ${name}`);

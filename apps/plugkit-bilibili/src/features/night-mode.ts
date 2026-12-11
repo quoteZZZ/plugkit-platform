@@ -4,7 +4,7 @@
 // 而非旧版只对少数容器打补丁。
 import { matchHotkey } from '@plugkit/core';
 import { BiliSettings } from '../shared/types';
-import { settingsStore } from './util';
+import { ignoreHotkey, settingsStore } from './util';
 
 const DARK_CSS = `
 /* B站官方暗色变量覆盖：所有引用这些变量的元素自动变暗 */
@@ -73,46 +73,29 @@ html.plugkit-night select {
 html.plugkit-night img, html.plugkit-night video { filter: brightness(0.92); }
 `;
 
-let styleEl: HTMLStyleElement | null = null;
-
-function apply(on: boolean): void {
-  if (on) {
-    if (!styleEl) {
-      styleEl = document.createElement('style');
-      styleEl.id = 'plugkit-night-style';
-      styleEl.textContent = DARK_CSS;
-      document.head.appendChild(styleEl);
-    }
-    document.documentElement.classList.add('plugkit-night');
-    // 触发 B站官方暗色体系（若页面支持）；不支持的页面靠上方变量覆盖兜底
-    document.documentElement.classList.add('bili_dark');
-  } else {
-    document.documentElement.classList.remove('plugkit-night', 'bili_dark');
+export function startNightMode(settings: BiliSettings): () => void {
+  const root = document.documentElement;
+  const style = document.createElement('style');
+  let addedDarkClass = false;
+  if (settings.nightMode) {
+    style.id = 'plugkit-night-style';
+    style.textContent = DARK_CSS;
+    document.head.append(style);
+    root.classList.add('plugkit-night');
+    addedDarkClass = !root.classList.contains('bili_dark');
+    root.classList.add('bili_dark');
   }
-}
 
-/**
- * 常驻注册（无论开关是否开启），使快捷键可"反向打开"夜间模式；
- * 初始是否应用以设置中的 nightMode 为准。
- */
-export function startNightMode(s: BiliSettings): void {
-  apply(s.nightMode);
-
-  // 设置变化时实时跟随
-  settingsStore.watch((cur) => apply(cur.nightMode));
-
-  // 全局快捷键：忽略输入框聚焦场景，避免与表单冲突
-  const onKey = (e: KeyboardEvent) => {
-    const el = e.target as HTMLElement | null;
-    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
-    void settingsStore.get().then((cur) => {
-      if (cur.nightModeHotkey && matchHotkey(e, cur.nightModeHotkey)) {
-        e.preventDefault();
-        const next = !document.documentElement.classList.contains('plugkit-night');
-        apply(next);
-        void settingsStore.set({ nightMode: next });
-      }
-    });
+  const onKey = (event: KeyboardEvent) => {
+    if (ignoreHotkey(event) || !matchHotkey(event, settings.nightModeHotkey)) return;
+    event.preventDefault();
+    void settingsStore.set({ nightMode: !settings.nightMode }).catch(console.warn);
   };
   document.addEventListener('keydown', onKey);
+  return () => {
+    style.remove();
+    root.classList.remove('plugkit-night');
+    if (addedDarkClass) root.classList.remove('bili_dark');
+    document.removeEventListener('keydown', onKey);
+  };
 }

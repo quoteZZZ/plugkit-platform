@@ -4,6 +4,7 @@
 export interface BiliVideoMeta {
   bvid?: string;
   cid?: number;
+  part: number;
   title?: string;
   pic?: string;
   stat?: Record<string, number>;
@@ -15,22 +16,23 @@ let cached: BiliVideoMeta | null = null;
 let waiters: (() => void)[] = [];
 
 /** 开始接收桥接数据；每个页面只需调用一次 */
-export function listenMeta(): void {
-  if ((window as unknown as Record<string, unknown>).__plugkitMetaListening) return;
-  (window as unknown as Record<string, unknown>).__plugkitMetaListening = true;
-
-  window.addEventListener('message', (e: MessageEvent) => {
-    const d = e.data as Record<string, unknown> | null;
-    if (!d || d[MSG_TAG] !== true) return;
-    cached = (d.data as BiliVideoMeta) ?? null;
+export function listenMeta(): () => void {
+  const onMeta = (event: MessageEvent) => {
+    const data = event.data as Record<string, unknown> | null;
+    if (event.source !== window || data?.[MSG_TAG] !== true) return;
+    cached = (data.data as BiliVideoMeta) ?? null;
     const list = waiters;
     waiters = [];
     for (const fn of list) fn();
-  });
+  };
+  window.addEventListener('message', onMeta);
+  window.postMessage({ __plugkitBiliMetaRequest: true }, location.origin);
+  return () => window.removeEventListener('message', onMeta);
 }
 
 export function getCachedMeta(): BiliVideoMeta | null {
-  return cached;
+  const bvid = urlBvid();
+  return cached?.part === videoPart() && (!bvid || cached.bvid === bvid) ? cached : null;
 }
 
 /** 当前 URL 上的 bvid */
@@ -38,15 +40,30 @@ export function urlBvid(): string | null {
   return location.pathname.match(/\/video\/(BV\w+)/)?.[1] ?? null;
 }
 
+export function videoPart(): number {
+  const part = Number(new URLSearchParams(location.search).get('p'));
+  return Number.isSafeInteger(part) && part > 0 ? part : 1;
+}
+
 /** 等首帧数据；超时返回已缓存的值（可能仍是 null） */
 export async function getVideoMeta(timeoutMs = 3000): Promise<BiliVideoMeta | null> {
-  if (cached) return cached;
+  const current = getCachedMeta();
+  if (current) return current;
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(cached), timeoutMs);
-    waiters.push(() => {
+    const onData = () => {
+      const meta = getCachedMeta();
+      if (!meta) {
+        waiters.push(onData);
+        return;
+      }
       clearTimeout(timer);
-      resolve(cached);
-    });
+      resolve(meta);
+    };
+    const timer = setTimeout(() => {
+      waiters = waiters.filter((waiter) => waiter !== onData);
+      resolve(getCachedMeta());
+    }, timeoutMs);
+    waiters.push(onData);
   });
 }
 

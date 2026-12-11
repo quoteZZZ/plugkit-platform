@@ -6,7 +6,9 @@
       "type": "block"
     },
     "condition": {
-      "urlFilter": "||mcdn.bilivideo.cn",
+      "requestDomains": [
+        "mcdn.bilivideo.cn"
+      ],
       "resourceTypes": [
         "xmlhttprequest",
         "media",
@@ -23,7 +25,9 @@
       "type": "block"
     },
     "condition": {
-      "urlFilter": "||szbdyd.com",
+      "requestDomains": [
+        "szbdyd.com"
+      ],
       "resourceTypes": [
         "xmlhttprequest",
         "media",
@@ -40,7 +44,9 @@
       "type": "block"
     },
     "condition": {
-      "urlFilter": "||onethingpcs.com",
+      "requestDomains": [
+        "onethingpcs.com"
+      ],
       "resourceTypes": [
         "xmlhttprequest",
         "media",
@@ -57,7 +63,9 @@
       "type": "block"
     },
     "condition": {
-      "urlFilter": "||data.bilibili.com",
+      "requestDomains": [
+        "data.bilibili.com"
+      ],
       "resourceTypes": [
         "xmlhttprequest",
         "media",
@@ -74,7 +82,9 @@
       "type": "block"
     },
     "condition": {
-      "urlFilter": "||data.bilivideo.com",
+      "requestDomains": [
+        "data.bilivideo.com"
+      ],
       "resourceTypes": [
         "xmlhttprequest",
         "media",

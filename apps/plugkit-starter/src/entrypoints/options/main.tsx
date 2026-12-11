@@ -1,14 +1,13 @@
-import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { OptionsPage, Card, Field, Toggle, SectionTitle } from '@plugkit/core/ui';
+import { OptionsPage, Card, Field, Toggle, SectionTitle, ManagerAccess } from '@plugkit/core/ui';
 import { useChromeStorage } from '@plugkit/core/ui';
 
-interface StarterSettings {
+type StarterSettings = {
   enabled: boolean;
   showBadge: boolean;
   autoPing: boolean;
   note: string;
-}
+};
 const SETTINGS_DEFAULT: StarterSettings = {
   enabled: true,
   showBadge: true,
@@ -74,6 +73,7 @@ function App() {
           <li>统一 UI 组件（Popup / Card / Toggle / ChipToggle / StatCard）</li>
         </ul>
       </div>
+      <ManagerAccess />
     </OptionsPage>
   );
 }

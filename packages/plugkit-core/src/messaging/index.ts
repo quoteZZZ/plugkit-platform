@@ -4,6 +4,7 @@
 //   2) 长连接通道 defineChannel —— 高频通信时请使用 onMessage 的 Port 形态（见下）
 import { browser } from 'wxt/browser';
 import type { LogEntry } from '../logger';
+import { isTrustedManager, TRUSTED_MANAGER_KEY } from './access';
 
 // 消息信封标识，避免与原生扩展消息冲突
 export const EXTKIT_TAG = '__plugkit__';
@@ -29,7 +30,7 @@ export interface Envelope<T = unknown> {
 
 type Handler<Req = unknown, Res = unknown> = (
   data: Req,
-  sender: unknown,
+  sender: chrome.runtime.MessageSender,
 ) => Res | Promise<Res>;
 
 /**
@@ -57,11 +58,11 @@ export function onMessage<Req = unknown, Res = unknown>(
   type: string,
   handler: Handler<Req, Res>,
 ): void {
-  browser.runtime.onMessage.addListener((msg, sender) => {
-    if (msg && (msg as Envelope)[EXTKIT_TAG] && (msg as Envelope).type === type) {
-      return handler((msg as Envelope<Req>).data, sender) as unknown;
-    }
-    return undefined;
+  browser.runtime.onMessage.addListener((msg: Envelope<Req>, sender, sendResponse) => {
+    if (sender.id !== browser.runtime.id || msg?.[EXTKIT_TAG] !== true || msg.type !== type) return;
+    void Promise.resolve().then(() => handler(msg.data, sender))
+      .then(sendResponse, () => sendResponse(undefined));
+    return true;
   });
 }
 
@@ -91,20 +92,18 @@ export function openChannel(name: string) {
   };
 }
 
-/**
- * 跨插件消息：注册外部消息处理器（供 plugkit-manager 等平台拉取状态/日志）。
- * 依赖 `browser.runtime.onMessageExternal`；未声明 externally_connectable 时，
- * 默认允许所有扩展连接（仅本系列插件会在信封上带 EXTKIT_TAG 校验，天然隔离）。
- */
+/** 注册仅供本机授权管理器调用的跨插件通道。 */
 export function onExternalMessage<Req = unknown, Res = unknown>(
   type: string,
   handler: Handler<Req, Res>,
 ): void {
-  browser.runtime.onMessageExternal.addListener((msg, sender) => {
-    if (msg && (msg as Envelope)[EXTKIT_TAG] && (msg as Envelope).type === type) {
-      return handler((msg as Envelope<Req>).data, sender) as unknown;
-    }
-    return undefined;
+  browser.runtime.onMessageExternal.addListener((msg: Envelope<Req>, sender, sendResponse) => {
+    if (!sender.id || msg?.[EXTKIT_TAG] !== true || msg.type !== type) return;
+    void browser.storage.local.get(TRUSTED_MANAGER_KEY).then((raw) => {
+      if (!isTrustedManager(sender, raw[TRUSTED_MANAGER_KEY])) return { ok: false, reason: 'unauthorized' };
+      return handler(msg.data, sender);
+    }).then(sendResponse, () => sendResponse({ ok: false, reason: 'failed' }));
+    return true;
   });
 }
 

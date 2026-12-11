@@ -22,7 +22,7 @@ const ping = defineChannel<void, { pong: true; time: number }>('PING');
 const getTitle = defineChannel<void, string>('GET_TITLE');
 
 // 用基座的 useChromeStorage 直接读写 storage 键（与 bilibili 同款模式）
-interface StarterSettings {
+type StarterSettings = {
   enabled: boolean;
   showBadge: boolean;
   autoPing: boolean;

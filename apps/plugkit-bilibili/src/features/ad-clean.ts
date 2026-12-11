@@ -2,7 +2,7 @@
 // 策略：MutationObserver 增量检查新增节点（选择器命中 + 文本关键词双重判断），
 // 另加低频选择器兜底扫描（SPA 切换页面）。误删防护：不碰播放器区域/视频。
 // 统计：只往 stats-bus 缓冲累加，落库交给唯一写者（flushStats）。
-import { bumpDelta, flushStats } from './stats-bus';
+import { bumpDelta } from './stats-bus';
 import { elText } from './util';
 
 /** 已知广告/推广元素选择器（B 站改版可能失效，靠关键词兜底） */
@@ -15,25 +15,16 @@ const AD_SELECTORS = [
 ];
 
 /** 强关键词：命中即视为广告（仅匹配短文本小元素，避免误删正文） */
-const AD_PATTERNS = [/^广告/, /^推广/, /^赞助/, /^精选/];
+const AD_PATTERNS = [/^广告/, /^推广/, /^赞助/];
 
-let pending = 0;
-
-function flush(): void {
-  if (pending === 0) return;
-  const count = pending;
-  pending = 0;
-  bumpDelta({ adRemoved: count });
-  void flushStats();
-}
+const HIDDEN_ATTR = 'data-plugkit-ad-hidden';
 
 function remove(el: Element): boolean {
-  if (!el.isConnected) return false;
+  if (!el.isConnected || el.closest(`[${HIDDEN_ATTR}]`)) return false;
   if (el.closest('.bpx-player-container')) return false; // 播放器区域不碰
   if (el.tagName === 'VIDEO' || el.tagName === 'IFRAME') return false;
-  el.remove();
-  pending += 1;
-  if (pending >= 30) flush();
+  el.setAttribute(HIDDEN_ATTR, '');
+  bumpDelta({ adRemoved: 1 });
   return true;
 }
 
@@ -69,7 +60,14 @@ function checkNode(el: Element): void {
   }
 }
 
-export function startAdClean(): void {
+export function startAdClean(): () => void {
+  const style = document.createElement('style');
+  style.textContent = `[${HIDDEN_ATTR}] { display: none !important; }`;
+  document.head.append(style);
+  const scan = () => {
+    for (const element of document.querySelectorAll(AD_SELECTORS.join(','))) remove(element);
+  };
+  scan();
   const observer = new MutationObserver((mutations) => {
     for (const m of mutations) {
       for (const node of m.addedNodes) {
@@ -82,14 +80,13 @@ export function startAdClean(): void {
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
 
-  // 低频选择器兜底（SPA 切换页面时全量重扫选择器，开销小）
-  setInterval(() => {
-    for (const sel of AD_SELECTORS) {
-      for (const el of document.querySelectorAll(sel)) remove(el);
+  const timer = window.setInterval(scan, 10_000);
+  return () => {
+    observer.disconnect();
+    window.clearInterval(timer);
+    style.remove();
+    for (const element of document.querySelectorAll(`[${HIDDEN_ATTR}]`)) {
+      element.removeAttribute(HIDDEN_ATTR);
     }
-  }, 10_000);
-
-  // 每 20 秒上报一次计数（合并进 stats-bus，由统一写者落库）
-  setInterval(flush, 20_000);
-  window.addEventListener('pagehide', flush);
+  };
 }

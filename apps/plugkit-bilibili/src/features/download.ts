@@ -9,7 +9,7 @@
 //  3) 一切都是 best-effort，失败都给明确 toast，不静默。
 import { toast, sendMessage } from '@plugkit/core';
 import { BiliSettings } from '../shared/types';
-import { getMetaForCurrentVideo, urlBvid } from '../shared/meta';
+import { getMetaForCurrentVideo, urlBvid, videoPart } from '../shared/meta';
 import { waitFor } from './util';
 
 const INFO_CONTAINER = '.video-info-container, .video-desc-container';
@@ -33,7 +33,10 @@ interface VideoMeta {
  * 按 URL 的 bvid 回源查一次（多 P 视频按 ?p= 取对应分 P 的 cid）。
  */
 async function resolveVideoMeta(): Promise<VideoMeta | null> {
+  const bv = urlBvid();
+  const part = videoPart();
   const bridged = await getMetaForCurrentVideo(1500);
+  if (urlBvid() !== bv || videoPart() !== part) return null;
   if (bridged?.bvid && bridged.cid) {
     return {
       bvid: bridged.bvid,
@@ -42,17 +45,15 @@ async function resolveVideoMeta(): Promise<VideoMeta | null> {
       pic: bridged.pic,
     };
   }
-  const bv = urlBvid();
   if (!bv) return null;
   try {
-    const p = Number(new URLSearchParams(location.search).get('p') ?? '1') || 1;
     const res = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bv}`, {
       credentials: 'include',
     });
     const j = (await res.json()) as any;
     if (j.code !== 0 || !j.data) return null;
-    const cid = j.data.pages?.[p - 1]?.cid ?? j.data.cid;
-    if (!cid) return null;
+    const cid = j.data.pages?.[part - 1]?.cid ?? (part === 1 ? j.data.cid : undefined);
+    if (!cid || urlBvid() !== bv || videoPart() !== part) return null;
     return { bvid: bv, cid, title: j.data.title ?? '', pic: j.data.pic };
   } catch {
     return null;
@@ -197,25 +198,33 @@ async function downloadVideo(btn: HTMLButtonElement): Promise<void> {
   }
 }
 
-export function startDownloadTools(s: BiliSettings): void {
-  if (!(s.coverDownload || s.videoDownload || s.danmakuExport)) return;
-  void waitFor(INFO_CONTAINER, 6000).then((container) => {
-    if (!container) return;
+export function startDownloadTools(s: BiliSettings): () => void {
+  const controller = new AbortController();
+  const buttons: HTMLButtonElement[] = [];
+  void waitFor(INFO_CONTAINER, 6000, controller.signal).then((container) => {
+    if (!container || controller.signal.aborted) return;
     // 一次就绪后统一注入，避免 4 路各自轮询 6 秒
     if (s.coverDownload) {
       const btn = makeButton('plugkit-cover-dl', '下载封面');
       btn.addEventListener('click', () => void downloadCover());
+      buttons.push(btn);
       container.appendChild(btn);
     }
     if (s.videoDownload) {
       const btn = makeButton('plugkit-video-dl', '下载视频');
       btn.addEventListener('click', () => void downloadVideo(btn));
+      buttons.push(btn);
       container.appendChild(btn);
     }
     if (s.danmakuExport) {
       const btn = makeButton('plugkit-dm-export', '导出弹幕');
       btn.addEventListener('click', () => void exportDanmaku(btn));
+      buttons.push(btn);
       container.appendChild(btn);
     }
   });
+  return () => {
+    controller.abort();
+    for (const button of buttons) button.remove();
+  };
 }

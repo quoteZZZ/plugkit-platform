@@ -19,8 +19,9 @@ function PluginCard(props: {
   onToggle: (enabled: boolean) => void;
   onOpen: () => void;
   onUninstall: () => void;
+  busy: boolean;
 }) {
-  const { p, onToggle, onOpen, onUninstall } = props;
+  const { p, onToggle, onOpen, onUninstall, busy } = props;
   const [expanded, setExpanded] = React.useState(false);
   const [confirming, setConfirming] = React.useState(false);
   const hasDetail = p.description || p.homepageUrl;
@@ -85,7 +86,7 @@ function PluginCard(props: {
         {p.isSelf ? (
           <span style={{ fontSize: 12, color: 'var(--pk-success)', fontWeight: 600 }}>● 运行中</span>
         ) : (
-          <Toggle label="启用" checked={p.enabled} onChange={onToggle} />
+          <Toggle label="启用" disabled={busy} checked={p.enabled} onChange={onToggle} />
         )}
         {p.optionsUrl && (
           <Button onClick={onOpen} style={{ padding: '3px 10px', fontSize: 12 }}>
@@ -98,6 +99,7 @@ function PluginCard(props: {
           ) : (
             <Button
               variant="danger"
+              disabled={busy}
               onClick={() => setConfirming(true)}
               style={{ padding: '3px 10px', fontSize: 12 }}
             >
@@ -110,7 +112,7 @@ function PluginCard(props: {
               variant="danger"
               onClick={() => {
                 setConfirming(false);
-                onUninstall();
+                if (!busy) onUninstall();
               }}
               style={{ padding: '3px 10px', fontSize: 12 }}
             >
@@ -170,6 +172,7 @@ function App() {
   /** 单次操作失败提示（批量/开关/卸载），与列表读取错误分开显示 */
   const [actionError, setActionError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
 
   const reload = React.useCallback(async () => {
     try {
@@ -177,11 +180,17 @@ function App() {
       setError('');
     } catch (e) {
       setError(String(e));
+    } finally {
+      setLoading(false);
     }
   }, [selfId]);
 
   const loadSettings = React.useCallback(async () => {
-    setSettings(await settingsStore.get());
+    try {
+      setSettings(await settingsStore.get());
+    } catch (e) {
+      setActionError(String(e));
+    }
   }, []);
 
   React.useEffect(() => {
@@ -269,33 +278,6 @@ function App() {
         </Badge>
       </div>
 
-      {/* 概览条：插件总数 / 启用数一目了然 */}
-      <div
-        style={{
-          marginTop: 10,
-          padding: '8px 12px',
-          borderRadius: 8,
-          background: 'var(--pk-accent-weak)',
-          border: '1px solid var(--pk-accent)',
-          display: 'flex',
-          justifyContent: 'space-around',
-          textAlign: 'center',
-        }}
-      >
-        <div>
-          <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--pk-accent)' }}>{plugins.length}</div>
-          <div style={{ fontSize: 11, color: 'var(--pk-text-secondary)' }}>插件总数</div>
-        </div>
-        <div>
-          <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--pk-success)' }}>{enabledCount}</div>
-          <div style={{ fontSize: 11, color: 'var(--pk-text-secondary)' }}>已启用</div>
-        </div>
-        <div>
-          <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--pk-text)' }}>{plugins.length - enabledCount}</div>
-          <div style={{ fontSize: 11, color: 'var(--pk-text-secondary)' }}>已停用</div>
-        </div>
-      </div>
-
       {error && (
         <div className="plugkit-card" style={{ marginTop: 10 }}>
           <div className="pk-stat-label">错误</div>
@@ -303,16 +285,18 @@ function App() {
         </div>
       )}
 
-      {!error && plugins.length === 0 && (
+      {!error && !loading && plugins.length === 0 && (
         <div className="plugkit-card" style={{ marginTop: 10 }}>
           <div className="pk-stat-label">未发现 PlugKit 系列插件</div>
         </div>
       )}
 
+      {loading && <p role="status" className="pk-stat-sub">正在读取插件…</p>}
       {plugins.length > 0 && (
         <>
           <input
             className="plugkit-search"
+            aria-label="搜索插件"
             placeholder="搜索插件…"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
@@ -329,6 +313,7 @@ function App() {
                 <Button
                   key={f.key}
                   onClick={() => setFilter(f.key)}
+                  aria-pressed={active}
                   style={{
                     flex: 1,
                     justifyContent: 'center',
@@ -390,6 +375,7 @@ function App() {
               <PluginCard
                 key={p.id}
                 p={p}
+                busy={busy}
                 onToggle={(v) => void onToggle(p, v)}
                 onOpen={() => onOpen(p)}
                 onUninstall={() => void onUninstall(p)}

@@ -39,7 +39,7 @@
 | 统一配置入口 | 提供 `options_ui` / `options_page` | 平台调用 `chrome.management.get(id)` 取 `optionsUrl` 并打开 |
 | 日志监测 | background 用 `onExternalMessage` 暴露 `plugkit/getStatus` | 平台跨插件拉取该插件最近运行日志（见 §6） |
 | 清空日志 | background 暴露 `plugkit/clearLogs` | 平台从日志视图一键清空该插件日志 |
-| 远程配置 | 通过 `ext-core` 的 storage 命名空间 | 平台可写入共享配置键，插件读取 |
+| 远程配置 | 各扩展独立使用自身的 storage 命名空间 | 配置由插件自身设置页写入 |
 
 ## 3. 平台能力 → 数据字段映射（MVP）
 
@@ -74,11 +74,6 @@
   ```
   其中 `LogEntry = { ts: number; level: 'debug'|'info'|'warn'|'error'; ns: string; msg: string }`。
 - **平台**：用 `sendToExtension(pluginId, PLUGKIT_STATUS_CHANNEL, undefined)` 发起；自身（manager）直接读本地 storage，不走消息。
-- **连接许可**：所有 PlugKit 系列插件（含本平台）在 manifest **显式声明** `externally_connectable: { ids: ["*"] }`（允许所有扩展连接，与 Chrome 未声明时的默认行为一致，但更明确、不受浏览器版本行为差异影响）；信封上的 `__plugkit__` 标识用于隔离，非本系列消息会被忽略。
-
-> **`externally_connectable` 安全考量**
-> - 本系列插件以「加载已解压的扩展程序」方式使用，extension ID 由加载路径决定且不稳定；用 `ids: ["*"]` 通配显式放行，避免 ID 变化导致跨插件日志失效。
-> - 权限面兜底：`__plugkit__` 信封 + 通道名白名单做第一道隔离；被管理插件不返回业务敏感数据，仅回日志（`LogEntry` 无 Cookie/Token）。
-> - 若将来上架商店（store 发布时 ID 固定），建议将各插件收窄为 `externally_connectable: { ids: ["<manager的固定ID>"] }`，并将本说明同步删除。
-
-核心实现位于 `packages/plugkit-core/src/{logger,messaging}`：`createLogger` 除输出 console 外，把最近 200 条日志防抖写入 `chrome.storage.local`（键 `plugkit:logs`），`getLogs()/clearLogs()` 供读取与清空。
+- **连接许可**：允许扩展建立连接以兼容动态分配的浏览器扩展 ID。打开 Manager 设置复制扩展 ID，在目标插件设置的「管理器日志访问」中保存。后台会同时核验浏览器提供的发送方 ID、扩展页面来源和消息类型，授权前不会读写日志。更换安装位置或浏览器导致 Manager ID 变化时，重新授权即可。
+- **清空响应**：目标返回 `{ ok: true }` 才确认成功。未授权返回 `{ ok: false, reason: 'unauthorized' }`。其它后台失败返回 `{ ok: false, reason: 'failed' }`。
+- **撤销**：目标插件清空授权输入并保存。Manager 自己的日志使用本地存储，无需授权。

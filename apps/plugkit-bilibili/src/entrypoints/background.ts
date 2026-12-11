@@ -14,28 +14,38 @@ import {
   PLUGKIT_CLEAR_LOGS_CHANNEL,
   PLUGKIT_STATUS_CHANNEL,
 } from '@plugkit/core';
-import { BiliSettings, BiliStats, DEFAULT_SETTINGS, DEFAULT_STATS, rollStats } from '../shared/types';
-import { matchesPcdn, WEB_REQUEST_FILTER } from '../shared/rules';
+import { BiliSettings, DEFAULT_SETTINGS, DEFAULT_STATS, todayStr } from '../shared/types';
+import { matchesPcdn, normalizeDomains, REQUEST_TYPES, WEB_REQUEST_FILTER } from '../shared/rules';
+import { mergeStats, RECORD_STATS, RESET_STATS, STATS_KEY, type StatsBatch, type StatsDelta, type StoredStats } from '../shared/stats';
 
 /** 内部消息通道：content 请求后台用 chrome.downloads 落盘 */
 const DOWNLOAD_CHANNEL = 'bili/download';
 
-/** 「给视频 CDN 补 Referer」动态规则 id（与白名单规则的 9000 段错开） */
-const REFERER_RULE_ID = 9100;
-
-/** 需要补 Referer 的媒体域（必须被 host_permissions 覆盖） */
+const ALLOW_RULE_ID = 10000;
+const REFERER_RULE_ID = 10001;
+const LEGACY_REFERER_RULE_ID = 9100;
+const STATS_RETRY_ALARM = 'plugkit-bili-stats-retry';
+const RETRY_STATS_KEY = 'plugkit:bili:stats-retry';
 const MEDIA_DOMAINS = ['bilivideo.com', 'bilivideo.cn'];
 
 export default defineBackground(() => {
   const logger = createLogger('bili-bg');
   const settingsStore = createStorage<BiliSettings>('bili:settings', DEFAULT_SETTINGS);
-  const statsStore = createStorage<BiliStats>('bili:stats', DEFAULT_STATS);
-
-  // 内存缓冲：webRequest 计数先入内存，定期/事件触发 flush（避免频繁写 storage）
-  let buf = 0;
-  /** buf 开始累积的时间戳：flush 时若早于用户清零时间(lastResetAt)，说明是清零前残留，丢弃 */
-  let bufSince = Date.now();
-  let settings: BiliSettings = { ...DEFAULT_SETTINGS };
+  const withDomains = (settings: BiliSettings) => ({
+    ...settings,
+    pcdnAllowlist: normalizeDomains(settings.pcdnAllowlist ?? []),
+  });
+  let requestSettings = settingsStore.get().then(withDomains);
+  let statsQueue: Promise<unknown> = Promise.resolve();
+  let rulesQueue: Promise<unknown> = Promise.resolve();
+  let requests: StatsDelta[] = [];
+  let flushing = false;
+  let recovery: StatsBatch | undefined;
+  let journaled = false;
+  const restoreRecovery = chrome.storage.session?.get(RETRY_STATS_KEY).then((result) => {
+    recovery = result[RETRY_STATS_KEY] as StatsBatch | undefined;
+    journaled = Boolean(recovery);
+  }).catch((err) => recordError('恢复统计', err));
 
   // 后台自诊断：最近捕获的错误（最多 5 条），写入 storage 供 UI 显示
   const bgErrors: string[] = [];
@@ -55,134 +65,118 @@ export default defineBackground(() => {
     }
   }
 
-  /** 把内存计数落库（daily 与今日项同步，跨天自动归零） */
-  async function flush() {
+  function updateStats(update: (stats: StoredStats) => StoredStats): Promise<void> {
+    const job = statsQueue.then(async () => {
+      const raw = await chrome.storage.local.get(STATS_KEY);
+      const current: StoredStats = { ...DEFAULT_STATS, ...raw[STATS_KEY] };
+      const next = update(current);
+      if (next !== current) await chrome.storage.local.set({ [STATS_KEY]: next });
+    });
+    statsQueue = job.catch(() => {});
+    return job;
+  }
+
+  function recordBatch({ id, deltas }: StatsBatch): Promise<void> {
+    return updateStats((stats) => {
+      if (stats.recentBatchIds?.includes(id)) return stats;
+      return { ...mergeStats(stats, deltas), recentBatchIds: [...(stats.recentBatchIds ?? []).slice(-127), id] };
+    });
+  }
+
+  async function flushRequests(): Promise<void> {
+    if (flushing) return;
+    flushing = true;
     try {
-      let stats = rollStats(await statsStore.get());
-      // 用户清零发生在 buf 开始累积之后 → 丢弃这期间残留的计数，避免"清零后又涨回"
-      if (buf > 0) {
-        if (stats.lastResetAt && bufSince < stats.lastResetAt) {
-          buf = 0;
-        } else {
-          stats.todayPcdn += buf;
-          stats.totalPcdn += buf;
-          buf = 0;
+      await restoreRecovery;
+      while (recovery || requests.length > 0) {
+        if (!recovery) {
+          recovery = { id: crypto.randomUUID(), deltas: requests };
+          requests = [];
+        }
+        await recordBatch(recovery);
+        recovery = undefined;
+      }
+      if (journaled) {
+        await chrome.storage.session?.remove(RETRY_STATS_KEY);
+        journaled = false;
+      }
+    } catch (err) {
+      recordError('统计写入', err);
+      try {
+        await chrome.alarms.create(STATS_RETRY_ALARM, { delayInMinutes: 0.5 });
+      } catch (alarmError) {
+        recordError('统计重试', alarmError);
+      }
+      if (recovery && chrome.storage.session) {
+        try {
+          await chrome.storage.session.set({ [RETRY_STATS_KEY]: recovery });
+          journaled = true;
+        } catch (journalError) {
+          recordError('备份统计', journalError);
         }
       }
-      await statsStore.set(rollStats(stats));
-    } catch (e) {
-      recordError('flush', e);
+      return;
+    } finally {
+      flushing = false;
     }
+    if (requests.length) void flushRequests();
   }
 
-  /** 白名单域名命中判断（URL 是否属于任一例外域名） */
-  function isAllowlisted(url: string): boolean {
-    return (settings.pcdnAllowlist ?? []).some((d) => d && url.includes(d));
-  }
-
-  /** 同步白名单动态 allow 规则：优先级高于 block 规则，命中即放行 */
-  const ALLOW_RULE_BASE = 9000;
-  async function syncAllowlist(domains: string[]): Promise<void> {
-    const clean = (domains ?? [])
-      .map((d) => d.trim().toLowerCase())
-      .filter((d) => /^[a-z0-9.-]+$/.test(d));
-    try {
-      const existing = await chrome.declarativeNetRequest.getDynamicRules().catch(() => []);
-      const removeRuleIds = existing
-        .map((r) => r.id)
-        .filter((id) => id >= ALLOW_RULE_BASE);
-      // 显式标注 Rule 类型：`as const` 会把 resourceTypes 收窄成只读元组，与 Rule[] 不兼容
-      const addRules = clean.map(
-        (d, i): chrome.declarativeNetRequest.Rule => ({
-          id: ALLOW_RULE_BASE + i,
+  function applyRulesets(): Promise<unknown> {
+    const job = rulesQueue.then(async () => {
+      const settings = withDomains(await settingsStore.get());
+      const want = settings.masterOn
+        ? settings.aggressive ? ['rules_base', 'rules_aggressive'] : ['rules_base']
+        : [];
+      const dnr = chrome.declarativeNetRequest;
+      const current = await dnr.getEnabledRulesets();
+      const enableRulesetIds = want.filter((id) => !current.includes(id));
+      const disableRulesetIds = current.filter((id) => !want.includes(id));
+      const existing = await dnr.getDynamicRules();
+      const removeRuleIds = existing.filter(({ action, id, priority }) =>
+        id === ALLOW_RULE_ID || id === REFERER_RULE_ID ||
+        (id >= 9000 && priority === 100 && action.type === 'allow') ||
+        (id === LEGACY_REFERER_RULE_ID && action.type === 'modifyHeaders'),
+      ).map(({ id }) => id);
+      const addRules: chrome.declarativeNetRequest.Rule[] = [];
+      if (settings.masterOn && settings.pcdnAllowlist.length > 0) {
+        addRules.push({
+          id: ALLOW_RULE_ID,
           priority: 100,
           action: { type: 'allow' as chrome.declarativeNetRequest.RuleActionType },
           condition: {
-            urlFilter: `||${d}`,
-            resourceTypes: [
-              'xmlhttprequest',
-              'media',
-              'websocket',
-              'other',
-              'ping',
-            ] as chrome.declarativeNetRequest.ResourceType[],
+            requestDomains: settings.pcdnAllowlist,
+            resourceTypes: [...REQUEST_TYPES] as chrome.declarativeNetRequest.ResourceType[],
           },
-        }),
-      );
-      await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
-      if (clean.length > 0) logger.info(`白名单已同步：${clean.join(', ')}`);
-    } catch (e) {
-      recordError('同步白名单', e);
-    }
-  }
-
-  /**
-   * 给视频 CDN 请求补 Referer。
-   * chrome.downloads 发起的请求不带 Referer，而 bilivideo 会校验它——不补就是 403。
-   * 仅在「下载视频」开启时启用，避免给不需要下载的用户平白多改请求头。
-   */
-  async function syncRefererRule(on: boolean): Promise<void> {
-    try {
-      const existing = await chrome.declarativeNetRequest.getDynamicRules().catch(() => []);
-      const has = existing.some((r) => r.id === REFERER_RULE_ID);
-      if (on === has) return; // 幂等：状态没变就不动规则表
-      const addRules = on
-        ? ([
-            {
-              id: REFERER_RULE_ID,
-              priority: 10,
-              action: {
-                type: 'modifyHeaders',
-                requestHeaders: [
-                  {
-                    header: 'referer',
-                    operation: 'set',
-                    value: 'https://www.bilibili.com/',
-                  },
-                  { header: 'origin', operation: 'set', value: 'https://www.bilibili.com' },
-                ],
-              },
-              condition: {
-                requestDomains: MEDIA_DOMAINS,
-                resourceTypes: ['media', 'xmlhttprequest', 'other'],
-              },
-            },
-          ] as unknown as chrome.declarativeNetRequest.Rule[])
-        : [];
-      await chrome.declarativeNetRequest.updateDynamicRules({
-        removeRuleIds: has ? [REFERER_RULE_ID] : [],
-        addRules,
-      });
-      logger.info(`CDN Referer 补偿：${on ? '已启用' : '已关闭'}`);
-    } catch (e) {
-      recordError('同步 Referer 规则', e);
-    }
-  }
-
-  /** 应用规则集启用状态（storage 为准，幂等） */
-  async function applyRulesets() {
-    const s = await settingsStore.get();
-    settings = s;
-    const want: string[] = s.masterOn
-      ? s.aggressive
-        ? ['rules_base', 'rules_aggressive']
-        : ['rules_base']
-      : [];
-    const current = await chrome.declarativeNetRequest.getEnabledRulesets().catch(() => [] as string[]);
-    const toEnable = want.filter((id) => !current.includes(id));
-    const toDisable = current.filter((id) => !want.includes(id));
-    if (toEnable.length > 0 || toDisable.length > 0) {
-      await chrome.declarativeNetRequest
-        .updateEnabledRulesets({
-          enableRulesetIds: toEnable,
-          disableRulesetIds: toDisable,
-        })
-        .catch((e) => recordError('更新规则集', e));
-    }
-    // 白名单与规则集同步
-    await syncAllowlist(s.pcdnAllowlist);
-    // 下载视频开启时才给 CDN 补 Referer（chrome.downloads 不带 Referer 会被 CDN 403）
-    await syncRefererRule(s.videoDownload);
+        });
+      }
+      if (settings.videoDownload) {
+        addRules.push({
+          id: REFERER_RULE_ID,
+          priority: 110,
+          action: {
+            type: 'modifyHeaders' as chrome.declarativeNetRequest.RuleActionType,
+            requestHeaders: [
+              { header: 'referer', operation: 'set' as chrome.declarativeNetRequest.HeaderOperation, value: 'https://www.bilibili.com/' },
+              { header: 'origin', operation: 'set' as chrome.declarativeNetRequest.HeaderOperation, value: 'https://www.bilibili.com' },
+            ],
+          },
+          condition: {
+            requestDomains: MEDIA_DOMAINS,
+            resourceTypes: ['media', 'xmlhttprequest', 'other'] as chrome.declarativeNetRequest.ResourceType[],
+          },
+        });
+      }
+      const owned = existing.filter(({ id }) => removeRuleIds.includes(id));
+      if (JSON.stringify(owned) !== JSON.stringify(addRules) && (removeRuleIds.length || addRules.length)) {
+        await dnr.updateDynamicRules({ removeRuleIds, addRules });
+      }
+      if (enableRulesetIds.length || disableRulesetIds.length) {
+        await dnr.updateEnabledRulesets({ enableRulesetIds, disableRulesetIds });
+      }
+    });
+    rulesQueue = job.catch((err) => recordError('同步规则', err));
+    return job;
   }
 
   /** 每日签到（保守版：仅签到接口，不动投币/分享） */
@@ -200,6 +194,8 @@ export default defineBackground(() => {
       return { ok: false, msg: `网络错误: ${String(e)}` };
     }
   }
+
+  void restoreRecovery?.then(() => { if (recovery) void flushRequests(); });
 
   // —— 初始化 ——
   void (async () => {
@@ -224,42 +220,58 @@ export default defineBackground(() => {
     }
   })();
 
-  // 设置变更驱动：popup/options/content 直写 storage 后，这里应用 DNR 规则集/白名单
-  // （storage.onChanged 是唯一可靠的事件桥，防抖 300ms 合并连续变更）
   safeRegister('settingsWatch', () => {
-    let watchTimer: number | undefined;
-    settingsStore.watch((s) => {
-      settings = s;
-      if (watchTimer !== undefined) return;
-      watchTimer = setTimeout(() => {
-        watchTimer = undefined;
-        void applyRulesets();
-      }, 300) as unknown as number;
+    let previous = requestSettings;
+    settingsStore.watch((settings) => {
+      const next = withDomains(settings);
+      requestSettings = Promise.resolve(next);
+      void previous.then((old) => {
+        if (old.masterOn !== next.masterOn || old.aggressive !== next.aggressive ||
+            old.videoDownload !== next.videoDownload ||
+            old.pcdnAllowlist.join(',') !== next.pcdnAllowlist.join(',')) {
+          void applyRulesets().catch(() => {});
+        }
+      }, () => { void applyRulesets().catch(() => {}); });
+      previous = requestSettings;
     });
   });
 
-  // —— PCDN 请求计数（observe 模式，非阻塞）——
   safeRegister('webRequest', () => {
-    chrome.webRequest.onBeforeRequest.addListener(
-      (detail) => {
-        // 白名单命中的请求不算拦截（已被 allow 规则放行），避免统计虚高
-        if (settings.masterOn && !isAllowlisted(detail.url) && matchesPcdn(detail.url, settings.aggressive)) {
-          if (buf === 0) bufSince = Date.now();
-          buf += 1;
-          if (buf >= 20) void flush();
+    chrome.webRequest.onBeforeRequest.addListener(({ url, timeStamp }) => {
+      void requestSettings.then((settings) => {
+        if (settings.masterOn && matchesPcdn(url, settings.aggressive, settings.pcdnAllowlist)) {
+          requests.push({ at: timeStamp, pcdn: 1 });
+          void flushRequests();
         }
-      },
-      WEB_REQUEST_FILTER,
-    );
+      }).catch((err) => recordError('读取拦截设置', err));
+    }, { ...WEB_REQUEST_FILTER, types: WEB_REQUEST_FILTER.types as chrome.webRequest.ResourceType[] });
   });
 
-  // 定期落库 + SW 休眠前兜底
-  safeRegister('interval', () => setInterval(() => void flush(), 30_000));
-  safeRegister('onSuspend', () => chrome.runtime.onSuspend?.addListener(() => void flush()));
+  onMessage<StatsBatch, { ok: boolean }>(RECORD_STATS, async ({ id, deltas }) => {
+    try {
+      await recordBatch({ id, deltas });
+      return { ok: true };
+    } catch (err) {
+      recordError('记录页面统计', err);
+      return { ok: false };
+    }
+  });
+
+  onMessage<void, { ok: boolean }>(RESET_STATS, async () => {
+    const lastResetAt = Date.now();
+    try {
+      await updateStats(() => ({ ...DEFAULT_STATS, today: todayStr(), lastResetAt }));
+      return { ok: true };
+    } catch (err) {
+      recordError('清零统计', err);
+      return { ok: false };
+    }
+  });
 
   // —— alarms：每日自动签到 ——
   safeRegister('alarms', () => {
     chrome.alarms.onAlarm.addListener((alarm) => {
+      if (alarm.name === STATS_RETRY_ALARM) void flushRequests();
       if (alarm.name === 'plugkit-bili-checkin') {
         void settingsStore.get().then((s) => {
           if (s.autoCheckin) {
@@ -306,7 +318,7 @@ export default defineBackground(() => {
         };
       } catch (e) {
         recordError('externalStatus', e);
-        return { pluginId: 'bilibili', version: chrome.runtime.getManifest().version, logs: [] };
+        return { ok: false, reason: 'failed' };
       }
     });
   });
@@ -318,7 +330,7 @@ export default defineBackground(() => {
         return { ok: true };
       } catch (e) {
         recordError('externalClearLogs', e);
-        return { ok: false };
+        return { ok: false, reason: 'failed' };
       }
     });
   });

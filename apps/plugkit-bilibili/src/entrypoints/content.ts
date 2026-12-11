@@ -3,9 +3,9 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { startP2pBlocker } from '../features/p2p-blocker';
 
 export default defineContentScript({
-  matches: ['*://*.bilibili.com/*'],
+  matches: ['*://live.bilibili.com/*'],
   runAt: 'document_start',
-  main() {
-    startP2pBlocker();
+  main(ctx) {
+    startP2pBlocker(ctx);
   },
 });

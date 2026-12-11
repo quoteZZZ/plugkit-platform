@@ -1,12 +1,68 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { browser } from 'wxt/browser';
-import { OptionsPage, Field, Toggle, Card } from '@plugkit/core/ui';
+import { OptionsPage, Field, Toggle, Card, Button, ManagerAccess } from '@plugkit/core/ui';
 import type { LogEntry, LogLevel } from '@plugkit/core';
 import { LogPanel } from '../../components/LogPanel';
 import { settingsStore, type HubSettings } from '../../shared/types';
 import { fetchLogs, clearLogsFor } from '../../shared/hub';
 import { discoverPlugins, type ManagedPlugin } from '../../shared/discover';
+
+function PluginLogs({ target, selfId, settings, onMinLevel }: {
+  target: ManagedPlugin;
+  selfId: string;
+  settings: HubSettings;
+  onMinLevel: (level: LogLevel) => void;
+}) {
+  const [logs, setLogs] = React.useState<LogEntry[]>([]);
+  const [loading, setLoading] = React.useState(false);
+  const [feedback, setFeedback] = React.useState<{ text: string; error: boolean; source: 'read' | 'clear' }>();
+  const busy = React.useRef(false);
+  const operation = React.useCallback(async (clear = false) => {
+    if (busy.current || !target.enabled) return;
+    busy.current = true;
+    setLoading(true);
+    try {
+      if (clear) {
+        await clearLogsFor(target.id, selfId);
+        setLogs([]);
+        setFeedback({ text: '日志已清空。', error: false, source: 'clear' });
+      } else {
+        setLogs(await fetchLogs(target.id, selfId));
+        setFeedback((current) => current?.source === 'read' ? undefined : current);
+      }
+    } catch (error) {
+      setFeedback({ text: `${clear ? '清空失败' : '读取失败'}：${(error as Error).message}`, error: true, source: clear ? 'clear' : 'read' });
+    } finally {
+      busy.current = false;
+      setLoading(false);
+    }
+  }, [target.id, target.enabled, selfId]);
+
+  React.useEffect(() => {
+    if (!target.enabled) return;
+    void operation();
+    const timer = setInterval(() => {
+      if (!document.hidden && !busy.current) void operation();
+    }, Math.max(2, settings.refreshSeconds) * 1000);
+    return () => clearInterval(timer);
+  }, [operation, settings.refreshSeconds, target.enabled]);
+
+  if (!target.enabled) return <p role="status" className="pk-stat-sub">此插件已停用。</p>;
+  return (
+    <>
+      {feedback && <p className="pk-stat-sub" role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
+      <LogPanel
+        logs={logs.slice(-settings.maxLogs)}
+        loading={loading}
+        minLevel={settings.minLogLevel}
+        onMinLevel={onMinLevel}
+        onRefresh={() => void operation()}
+        onClear={() => void operation(true)}
+      />
+    </>
+  );
+}
 
 function App() {
   const selfId = browser.runtime.id;
@@ -18,11 +74,9 @@ function App() {
   const [refreshErr, setRefreshErr] = React.useState('');
   const [maxLogsErr, setMaxLogsErr] = React.useState('');
 
-  // 日志监测状态
-  const [logTarget, setLogTarget] = React.useState<string>('');
-  const [logs, setLogs] = React.useState<LogEntry[]>([]);
-  const [logsLoading, setLogsLoading] = React.useState(false);
-  const [logsReachable, setLogsReachable] = React.useState(true);
+  const [logTarget, setLogTarget] = React.useState('');
+  const [loadError, setLoadError] = React.useState('');
+  const [copyResult, setCopyResult] = React.useState('');
 
   const load = React.useCallback(async () => {
     const s = await settingsStore.get();
@@ -30,48 +84,25 @@ function App() {
     setRefreshInput(String(s.refreshSeconds));
     setMaxLogsInput(String(s.maxLogs));
 
-    const all = await discoverPlugins(selfId);
-    setPlugins(all);
-    setLogTarget((prev) => prev || all[0]?.id || '');
+    setPlugins(await discoverPlugins(selfId));
+    setLoadError('');
   }, [selfId]);
 
   React.useEffect(() => {
-    void load();
-  }, [load]);
+    void load().catch((error) => setLoadError(String(error)));
+    const refreshPlugins = () => {
+      void discoverPlugins(selfId).then(setPlugins).catch((error) => setLoadError(String(error)));
+    };
+    const events = [browser.management.onEnabled, browser.management.onDisabled,
+      browser.management.onInstalled, browser.management.onUninstalled];
+    for (const event of events) event.addListener(refreshPlugins);
+    return () => { for (const event of events) event.removeListener(refreshPlugins); };
+  }, [load, selfId]);
 
   const update = React.useCallback(async (patch: Partial<HubSettings>) => {
     setSettings((s) => ({ ...s, ...patch }));
     await settingsStore.set(patch);
   }, []);
-
-  const refreshLogs = React.useCallback(
-    async (targetId: string) => {
-      if (!targetId) return;
-      setLogsLoading(true);
-      try {
-        const { logs: list, reachable } = await fetchLogs(targetId, selfId);
-        setLogs(list.slice(-settings.maxLogs));
-        setLogsReachable(reachable);
-      } finally {
-        setLogsLoading(false);
-      }
-    },
-    [selfId, settings.maxLogs],
-  );
-
-  React.useEffect(() => {
-    if (logTarget && settings.logMonitor) void refreshLogs(logTarget);
-  }, [logTarget, settings.logMonitor, refreshLogs]);
-
-  // 实时日志轮询自动刷新（与 popup 一致，按刷新间隔持续拉取）
-  React.useEffect(() => {
-    if (!logTarget || !settings.logMonitor) return;
-    const t = setInterval(
-      () => void refreshLogs(logTarget),
-      Math.max(2, settings.refreshSeconds) * 1000,
-    );
-    return () => clearInterval(t);
-  }, [logTarget, settings.logMonitor, settings.refreshSeconds, refreshLogs]);
 
   const onRefreshSeconds = async () => {
     const v = parseInt(refreshInput, 10);
@@ -95,7 +126,8 @@ function App() {
     }
   };
 
-  const logTargets = plugins.filter((p) => (settings.showSelf ? true : !p.isSelf));
+  const logTargets = plugins.filter((p) => settings.showSelf || !p.isSelf);
+  const selected = logTargets.find((plugin) => plugin.id === logTarget) ?? logTargets[0];
 
   return (
     <OptionsPage title="插件平台 · 设置">
@@ -150,13 +182,15 @@ function App() {
         </Field>
       </Card>
 
-      <Card title="🖥 运行状态与日志">
+      <Card title="运行日志">
+        {loadError && <p role="alert" className="pk-stat-sub">读取插件列表失败：{loadError}</p>}
         {settings.logMonitor ? (
           <>
             <Field label="插件">
               <select
                 className="plugkit-input"
-                value={logTarget}
+                aria-label="日志所属插件"
+                value={selected?.id ?? ''}
                 onChange={(e) => setLogTarget(e.target.value)}
                 style={{ width: '100%' }}
               >
@@ -168,42 +202,34 @@ function App() {
                 ))}
               </select>
             </Field>
-            {!logsReachable && (
-              <div
-                className="plugkit-card"
-                style={{
-                  marginBottom: 8,
-                  background: 'var(--pk-danger-weak)',
-                  borderColor: 'var(--pk-danger)',
-                  padding: '8px 12px',
-                }}
-              >
-                <div className="pk-stat-label" style={{ color: 'var(--pk-danger)' }}>
-                  ⚠ 该插件后台不可达
-                </div>
-                <p className="pk-stat-sub" style={{ marginTop: 2 }}>
-                  无法读取其日志：插件 Service Worker 未运行或消息通道异常。请到 chrome://extensions
-                  刷新该插件后重试。
-                </p>
-              </div>
-            )}
-            <LogPanel
-              logs={logs}
-              loading={logsLoading}
-              minLevel={settings.minLogLevel}
-              onMinLevel={(l: LogLevel) => update({ minLogLevel: l })}
-              onRefresh={() => void refreshLogs(logTarget)}
-              onClear={() => void clearLogsFor(logTarget, selfId).then(() => refreshLogs(logTarget))}
-            />
-            <p className="pk-stat-sub" style={{ margin: '8px 0 0' }}>
-              「本插件」为该插件平台自身日志（始终可读）；其他插件需后台运行且支持跨插件协议，否则显示不可达。
-            </p>
+            {selected ? (
+              <PluginLogs
+                key={selected.id + selected.enabled}
+                target={selected}
+                selfId={selfId}
+                settings={settings}
+                onMinLevel={(level) => void update({ minLogLevel: level })}
+              />
+            ) : <p className="pk-stat-sub">没有可查看的插件。</p>}
           </>
         ) : (
           <p className="pk-stat-sub">日志监测已关闭，可在上方「日志监测」分组开启。</p>
         )}
       </Card>
 
+      <Card title="管理器扩展 ID">
+        <Field label="用于日志授权">
+          <code style={{ overflowWrap: 'anywhere', userSelect: 'all' }}>{selfId}</code>
+          <Button onClick={() => {
+            void navigator.clipboard.writeText(selfId).then(
+              () => setCopyResult('已复制。'),
+              () => setCopyResult('复制失败，可手动选中 ID。'),
+            );
+          }}>复制 ID</Button>
+          {copyResult && <span className="pk-stat-sub" role="status">{copyResult}</span>}
+        </Field>
+      </Card>
+      <ManagerAccess />
       <Card title="📖 说明">
         <Field label="识别">仅 manifest 含 <code>plugkit.suite</code>（或名称以 PlugKit 开头）的插件会被列出。</Field>
         <Field label="权限">management（读/开关扩展）、storage。</Field>

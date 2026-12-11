@@ -6,7 +6,9 @@
       "type": "block"
     },
     "condition": {
-      "urlFilter": "||bilivideo.cn",
+      "requestDomains": [
+        "bilivideo.cn"
+      ],
       "resourceTypes": [
         "xmlhttprequest",
         "media",
@@ -23,7 +25,9 @@
       "type": "block"
     },
     "condition": {
-      "urlFilter": "||pcdn.biliapi.net",
+      "requestDomains": [
+        "pcdn.biliapi.net"
+      ],
       "resourceTypes": [
         "xmlhttprequest",
         "media",
@@ -40,7 +44,9 @@
       "type": "block"
     },
     "condition": {
-      "urlFilter": "||yfcdn.net",
+      "requestDomains": [
+        "yfcdn.net"
+      ],
       "resourceTypes": [
         "xmlhttprequest",
         "media",
@@ -57,7 +63,9 @@
       "type": "block"
     },
     "condition": {
-      "urlFilter": "||ppio.cloud",
+      "requestDomains": [
+        "ppio.cloud"
+      ],
       "resourceTypes": [
         "xmlhttprequest",
         "media",

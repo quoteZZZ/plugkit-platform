@@ -1,18 +1,20 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { OptionsPage, Field, Toggle, Card, HotkeyInput } from '@plugkit/core/ui';
+import { OptionsPage, Field, Toggle, Card, HotkeyInput, ManagerAccess } from '@plugkit/core/ui';
 import {
   BiliSettings,
   BiliStats,
   DEFAULT_SETTINGS,
   DEFAULT_STATS,
   rollStats,
-  todayStr,
 } from '../../shared/types';
 import { fmtBytes } from '../../shared/format';
+import { formatHotkey, parseHotkey, sendMessage } from '@plugkit/core';
+import { normalizeDomains } from '../../shared/rules';
+import { RESET_STATS, STATS_KEY } from '../../shared/stats';
 
 const SETTINGS_KEY = 'plugkit:bili:settings';
-const STATS_KEY = 'plugkit:bili:stats';
+
 
 function App() {
   const [data, setData] = React.useState<{ stats: BiliStats; settings: BiliSettings } | null>(null);
@@ -25,7 +27,10 @@ function App() {
   const [opacityInput, setOpacityInput] = React.useState(100);
   /** 清零统计二次确认（MV3 扩展页禁用 confirm，用内联交互替代） */
   const [confirmReset, setConfirmReset] = React.useState(false);
+  const [resetError, setResetError] = React.useState('');
+  const [allowlistError, setAllowlistError] = React.useState('');
   const [speedError, setSpeedError] = React.useState('');
+  const [hotkeyError, setHotkeyError] = React.useState('');
 
   // init=true 时初始化输入框 state；false 仅刷新数据（避免覆盖正在编辑的输入）
   const reload = React.useCallback(async (init = false) => {
@@ -74,15 +79,19 @@ function App() {
       setConfirmReset(true);
       return;
     }
-    await chrome.storage.local.set({
-      [STATS_KEY]: { ...DEFAULT_STATS, today: todayStr(), lastResetAt: Date.now() },
-    });
-    setConfirmReset(false);
-    await reload(false);
+    try {
+      const result = await sendMessage<void, { ok: boolean }>(RESET_STATS, undefined);
+      if (!result?.ok) throw new Error('后台未确认清零');
+      setResetError('');
+      setConfirmReset(false);
+      await reload(false);
+    } catch {
+      setResetError('清零失败，请重试。');
+    }
   };
 
   const onSpeed = async () => {
-    const v = parseFloat(speedInput);
+    const v = Number(speedInput);
     if (Number.isFinite(v) && v >= 0.1 && v <= 16) {
       setSpeedError('');
       await onToggle({ customSpeed: v });
@@ -91,12 +100,36 @@ function App() {
     }
   };
 
+  const saveHotkey = async (key: 'danmakuHotkey' | 'nightModeHotkey', value: string) => {
+    const other = key === 'danmakuHotkey' ? nightHotkeyInput : hotkeyInput;
+    if (value && formatHotkey(parseHotkey(value)) === formatHotkey(parseHotkey(other))) {
+      setHotkeyError('夜间模式和弹幕快捷键需使用不同组合。');
+      return;
+    }
+    try {
+      await onToggle({ [key]: value });
+      if (key === 'danmakuHotkey') setHotkeyInput(value);
+      else setNightHotkeyInput(value);
+      setHotkeyError('');
+    } catch {
+      setHotkeyError('快捷键保存失败，请重试。');
+    }
+  };
+
   const onAllowlist = async () => {
-    const domains = allowlistInput
-      .split(/[,，\s]+/)
-      .map((d) => d.trim().toLowerCase())
-      .filter((d) => /^[a-z0-9.-]+$/.test(d));
-    await onToggle({ pcdnAllowlist: domains });
+    const entries = allowlistInput.split(/[,，\s]+/).filter(Boolean);
+    if (entries.some((entry) => normalizeDomains([entry]).length === 0)) {
+      setAllowlistError('请输入完整域名，可用逗号或空格分隔。');
+      return;
+    }
+    const domains = normalizeDomains(entries);
+    try {
+      await onToggle({ pcdnAllowlist: domains });
+      setAllowlistError('');
+      setAllowlistInput(domains.join(', '));
+    } catch {
+      setAllowlistError('例外域名保存失败，请重试。');
+    }
   };
 
   if (!data) {
@@ -113,7 +146,12 @@ function App() {
               <button
                 className="plugkit-btn plugkit-btn-danger"
                 onClick={async () => {
-                  await chrome.storage.local.remove([SETTINGS_KEY, STATS_KEY]);
+                  const result = await sendMessage<void, { ok: boolean }>(RESET_STATS, undefined).catch(() => null);
+                  if (!result?.ok) {
+                    setError('清零失败，请重试。');
+                    return;
+                  }
+                  await chrome.storage.local.remove(SETTINGS_KEY);
                   await reload(true);
                 }}
               >
@@ -148,12 +186,14 @@ function App() {
           checked={settings.blockP2p}
           onChange={(v) => onToggle({ blockP2p: v })}
         />
+        {allowlistError && <p role="alert" className="pk-stat-sub">{allowlistError}</p>}
         <Field label="例外域名">
           <input
             className="plugkit-input"
             value={allowlistInput}
             onChange={(e) => setAllowlistInput(e.target.value)}
-            onBlur={() => void onAllowlist()}
+            aria-label="例外域名"
+            onKeyDown={(event) => { if (event.key === 'Enter') void onAllowlist(); }}
             style={{ flex: 1, minWidth: 160 }}
             placeholder="cdn.example.com"
           />
@@ -171,13 +211,11 @@ function App() {
       <Card title="🧹 页面">
         <Toggle label="清理广告 / 推广元素" checked={settings.adClean} onChange={(v) => onToggle({ adClean: v })} />
         <Toggle label="夜间模式" checked={settings.nightMode} onChange={(v) => onToggle({ nightMode: v })} />
+        {hotkeyError && <p role="alert" className="pk-stat-sub">{hotkeyError}</p>}
         <Field label="夜间快捷键">
           <HotkeyInput
             value={nightHotkeyInput}
-            onChange={(v) => {
-              setNightHotkeyInput(v);
-              void onToggle({ nightModeHotkey: v });
-            }}
+            onChange={(value) => void saveHotkey('nightModeHotkey', value)}
           />
         </Field>
       </Card>
@@ -195,18 +233,31 @@ function App() {
               min={0.5}
               max={3}
               step={0.05}
-              value={speedInput}
+              aria-label="固定倍速滑块"
+              value={Math.min(3, Math.max(0.5, Number(speedInput) || 1))}
               onChange={(e) => setSpeedInput(e.target.value)}
               style={{ width: 120, verticalAlign: 'middle' }}
             />
-            <span style={{ minWidth: 42, fontSize: 13 }}>{Number(speedInput).toFixed(2)}x</span>
-            {[1.25, 1.5, 2].map((p) => (
+            <input
+              className="plugkit-input"
+              type="number"
+              aria-label="固定倍速"
+              min={0.1}
+              max={16}
+              step={0.05}
+              value={speedInput}
+              onChange={(event) => setSpeedInput(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter') void onSpeed(); }}
+              style={{ width: 70 }}
+            />
+            {[1, 1.25, 1.5, 2].map((p) => (
               <button
                 key={p}
                 className="plugkit-btn"
                 style={{ padding: '2px 8px', fontSize: 12 }}
                 onClick={() => {
                   setSpeedInput(String(p));
+                  setSpeedError('');
                   void onToggle({ customSpeed: p });
                 }}
               >
@@ -235,10 +286,7 @@ function App() {
         <Field label="弹幕快捷键">
           <HotkeyInput
             value={hotkeyInput}
-            onChange={(v) => {
-              setHotkeyInput(v);
-              void onToggle({ danmakuHotkey: v });
-            }}
+            onChange={(value) => void saveHotkey('danmakuHotkey', value)}
           />
         </Field>
         <Field label="透明度">
@@ -271,6 +319,7 @@ function App() {
         <Field label="今日阻止上传">
           {fmtBytes(stats.todayP2pBytes)}（{stats.todayP2pCalls} 次）
         </Field>
+        {resetError && <p role="alert" className="pk-stat-sub">{resetError}</p>}
         <Field label="今日清理广告">{stats.todayAdRemoved} 个（累计 {stats.totalAdRemoved}）</Field>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
           {confirmReset ? (
@@ -290,6 +339,7 @@ function App() {
           )}
         </div>
       </Card>
+      <ManagerAccess />
     </OptionsPage>
   );
 }
